@@ -72,6 +72,7 @@
   button:hover{color:var(--text);border-color:var(--border2);background:rgba(255,255,255,.1)}
   button.on{color:#06202c;background:var(--accent);border-color:var(--accent)}
   button.warm{color:var(--amber);border-color:rgba(255,194,77,.3)}
+  button.sled{color:#9fe3ff;border-color:rgba(159,227,255,.3)}
 
   .stats{
     display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;
@@ -133,14 +134,18 @@
       <button id="bClear">CLEAR SNOW</button>
       <button id="bSnowmen">CLEAR BUILDS</button>
     </div>
+    <div class="btns">
+      <button id="bSled" class="sled">🛷 SEND A SLED</button>
+    </div>
     <div class="stats">
       <div class="stat"><div class="v" id="nDepth">0</div><div class="k">depth cm</div></div>
       <div class="stat"><div class="v" id="nMen">0</div><div class="k">snowmen</div></div>
-      <div class="stat"><div class="v" id="nPush">0</div><div class="k">plowed m³</div></div>
+      <div class="stat"><div class="v" id="nPush">0</div><div class="k">road clear %</div></div>
     </div>
     <div class="tip">
       <b>Press and drag</b> across the snow to roll it into a ball — the deeper the snow, the faster it grows. <b>Let go</b> to drop it; land one on another to stack a snowman. Roofs, eaves, sills and branches all hold snow.
-      <span class="desk"><br><kbd>space</kbd> plow · <kbd>C</kbd> clear snow · <kbd>H</kbd> panel</span>
+      Crank the <b>wind</b> and it will scour the open stretches and pile drifts against the houses. Build a ramp, then <b>send a sled</b> down it.
+      <span class="desk"><br><kbd>space</kbd> plow · <kbd>S</kbd> sled · <kbd>C</kbd> clear snow · <kbd>H</kbd> panel</span>
     </div>
   </div>
 </div>
@@ -236,6 +241,7 @@ function buildWorld(prevGround){
   groundY=Math.round(H*(aspect<0.72?0.74:aspect<1.1?0.78:0.82));
 
   ground=new Surf(0,W,groundY,groundY,{ground:true,maxSlope:0.58,maxH:Math.min(175,H*0.23)});
+  ground.block=new Uint8Array(ground.n);
   surfaces.push(ground);
 
   const scale=clamp(W/1280,0.62,1.25);
@@ -278,6 +284,7 @@ function buildWorld(prevGround){
     const ey=bt+4;                        // eave y
 
     houses.push({bl:bl,br:br,bt:bt,cx:cx,apex:apex,el:el,er:er,ey:ey,bw:bw,bh:bh,scale:scale});
+    for(let i=ground.idx(bl);i<=ground.idx(br);i++) ground.block[i]=1;
 
     // roof slopes (left: low->high, right: high->low)
     surfaces.push(new Surf(el,cx,ey,apex,{spillL:true,maxSlope:0.68,edgeHold:7}));
@@ -368,20 +375,32 @@ function buildBg(){
   hill(groundY-62,34,'rgba(120,150,195,.30)',1.2);
   hill(groundY-30,22,'rgba(150,178,215,.34)',3.1);
 
-  // earth under the ground line
-  const eg=b.createLinearGradient(0,groundY,0,H);
-  eg.addColorStop(0,'#5d6b85'); eg.addColorStop(1,'#2a3348');
-  b.fillStyle=eg; b.fillRect(0,groundY,W,H-groundY);
+  // the street the plow is actually clearing
+  const rh=H-groundY, vh=rh*0.17;
+  b.fillStyle='#55607a'; b.fillRect(0,groundY,W,vh);          // verge / sidewalk
+  b.fillStyle='#657089'; b.fillRect(0,groundY,W,Math.max(2,rh*0.028));
+  const ag=b.createLinearGradient(0,groundY+vh,0,H);
+  ag.addColorStop(0,'#2d3243'); ag.addColorStop(1,'#1b1f2d');
+  b.fillStyle=ag; b.fillRect(0,groundY+vh,W,rh-vh);
+  b.fillStyle='rgba(0,0,0,.40)'; b.fillRect(0,groundY+vh,W,Math.max(1.5,rh*0.022));
+  // asphalt grain
+  b.globalAlpha=.045; b.fillStyle='#fff';
+  for(let i=0;i<260;i++) b.fillRect(Math.random()*W,groundY+vh+Math.random()*(rh-vh),2,1);
+  b.globalAlpha=1;
+  // dashed centre line
+  b.fillStyle='rgba(230,205,116,.78)';
+  const ly=groundY+vh+(rh-vh)*0.46, lhh=Math.max(2.5,rh*0.042);
+  for(let x=14;x<W;x+=Math.max(60,rh*1.0)) b.fillRect(x,ly,Math.max(26,rh*0.5),lhh);
 }
 
 /* ══════════════ state ══════════════ */
-let flakes=[], clumps=[], balls=[], stacks=[], puffs=[], sprays=[], smoke=[];
+let flakes=[], clumps=[], balls=[], stacks=[], puffs=[], sprays=[], smoke=[], sleds=[];
 const santa={x:-9999,y:0,wait:14};
 const plow={x:300,y:0,dir:1,speed:95,on:true,carry:0,state:'push',dumpAmt:0,prevFront:0,wheel:0,moved:0,s:1};
 let snowfall=52, wind=18, plowSpeed=42, pushedTotal=0;
 
 const MAXFLAKES=()=> isMobile?700:1500;
-let BLADE_OFF=26, TURN_MARGIN=72; const CARRY_CAP=5200;
+let BLADE_OFF=26, TURN_MARGIN=72; const CARRY_CAP=13000;
 
 function flakeRate(){ return snowfall*(isMobile?1.9:2.8); }
 
@@ -422,12 +441,15 @@ function relax(s,dt){
   for(let i=1;i<n-1;i++){
     let c=(h[i-1]+h[i+1])*0.5-h[i];
     if(c>1) c=1; else if(c<-1) c=-1;
-    const m=c*0.5;
+    let m=c*0.5;
+    // Never move more snow than a cell actually holds. Clamping a negative
+    // depth back to zero would invent snow, and over minutes of play that
+    // slow inflation is enough to bury the street the plow just cleared.
+    if(m>0){ const lim=2*(h[i-1]<h[i+1]?h[i-1]:h[i+1]); if(m>lim) m=lim; }
+    else if(m<-h[i]) m=-h[i];
+    if(m===0) continue;
     h[i]+=m; h[i-1]-=m*0.5; h[i+1]-=m*0.5;
-    if(h[i]<0) h[i]=0;
-    if(h[i-1]<0) h[i-1]=0;
   }
-  if(h[n-1]<0) h[n-1]=0;
 
   // edge shedding
   if(s.spillL && h[0]>s.edgeHold){
@@ -499,6 +521,45 @@ function stepClumps(dt){
   }
 }
 
+/* ---- wind-driven drifting ----
+   Snow is lifted off windward faces and dropped where the wind loses its grip:
+   in the lee of banks and against the walls of the houses. The carried load is
+   conserved along the sweep, so the snowfield migrates rather than evaporates. */
+function stepDrift(dt){
+  const w=wind, aw=Math.abs(w);
+  if(aw<5) return;
+  const g=ground, n=g.n, h=g.h, cw=g.cw, blk=g.block;
+  const d=w>0?1:-1;
+  const power=Math.min(1,(aw-5)/55);
+  const rate=Math.min(0.4,dt*1.7*power);
+  const capBase=7*power;
+  let load=0;
+  const i0=d>0?0:n-1, iEnd=d>0?n:-1;
+  for(let i=i0;i!==iEnd;i+=d){
+    const p=i-d;
+    let cap;
+    if(blk && blk[i]) cap=0;                       // a wall: everything settles here
+    else{
+      const slope=(p>=0&&p<n)?(h[i]-h[p])/cw*d:0;  // rising into the wind -> scoured
+      cap=capBase*(1+clamp(slope*2.4,-0.9,2.4));
+      if(h[i]<0.4) cap*=0.35;                      // bare road gives the wind nothing
+    }
+    if(load<cap){
+      const take=Math.min(h[i],(cap-load)*rate);
+      h[i]-=take; load+=take;
+      if(take>0.012 && power>0.25 && Math.random()<0.035 && sprays.length<150){
+        sprays.push({x:g.bx(i),y:g.top(i)-rnd(0,5),
+          vx:w*2.6+rnd(-20,20), vy:rnd(-26,2),
+          r:rnd(0.8,1.9), a:0.85});
+      }
+    }else{
+      const drop=(load-cap)*rate;
+      h[i]+=drop; load-=drop;
+    }
+  }
+  if(load>0) h[d>0?n-1:0]+=load;                   // piles against the far wall
+}
+
 /* ---- plow ---- */
 function stepPlow(dt){
   plow.speed=28+plowSpeed*1.65;
@@ -512,13 +573,20 @@ function stepPlow(dt){
     const front=plow.x+plow.dir*BLADE_OFF;
 
     // eat snow in the swath
-    const a=Math.min(prevF,front)-9, b=Math.max(prevF,front)+9;
+    const back=plow.x-plow.dir*46*plow.s;      // clear the whole machine's width
+    const a=Math.min(prevF,front,back)-8, b=Math.max(prevF,front,back)+8;
     const i0=ground.idx(a), i1=ground.idx(b);
-    for(let i=i0;i<=i1;i++){
-      if(ground.h[i]>0.8){
-        const take=ground.h[i]-0.8;
-        ground.h[i]=0.8; plow.carry+=take*ground.cw; pushedTotal+=take*ground.cw;
-      }
+    // It can only swallow the snow it actually drives through this frame,
+    // otherwise a reversal scoops a whole swath at once and the spill-over
+    // lands as a spike.
+    let budget=Math.abs(plow.speed*dt)*230+40;
+    for(let k=0;k<=i1-i0 && budget>0;k++){
+      const i=plow.dir>0?(i1-k):(i0+k);        // front of the blade first
+      if(ground.h[i]<=0.8) continue;
+      const take=Math.min(ground.h[i]-0.8,budget/ground.cw);
+      ground.h[i]-=take;
+      const area=take*ground.cw;
+      plow.carry+=area; pushedTotal+=area; budget-=area;
     }
     // push snowmen standing on the ground
     for(const st of stacks){
@@ -531,7 +599,7 @@ function stepPlow(dt){
     // overflow escapes around the blade
     if(plow.carry>CARRY_CAP){
       const over=plow.carry-CARRY_CAP; plow.carry=CARRY_CAP;
-      for(let q=0;q<6;q++) ground.dep(plow.x-plow.dir*rnd(10,54),over/6);
+      for(let q=0;q<14;q++) ground.dep(plow.x-plow.dir*rnd(8,72),over/14);
     }
     // reached a wall?
     if((plow.dir>0 && front>=W-TURN_MARGIN)||(plow.dir<0 && front<=TURN_MARGIN)){
@@ -539,15 +607,16 @@ function stepPlow(dt){
       else { plow.dir*=-1; }
     }
   }else{ // dump at the wall, build the bank
-    const rate=Math.max(plow.dumpAmt,1)/0.55*dt;
+    const secs=clamp(plow.dumpAmt/9000,0.55,1.7);   // a heavy load takes longer to shed
+    const rate=Math.max(plow.dumpAmt,1)/secs*dt;
     const amt=Math.min(plow.carry,rate);
     plow.carry-=amt;
-    const wd=clamp(Math.sqrt(plow.dumpAmt)*1.9,56,210);
+    const wd=clamp(Math.sqrt(plow.dumpAmt)*1.9,56,260);
     const anchor=plow.dir>0?W:0;
-    for(let q=0;q<7;q++){
+    for(let q=0;q<18;q++){
       const u=Math.random();
       const x=anchor-plow.dir*(u*u*wd);   // densest at the wall
-      ground.dep(clamp(x,1,W-1),amt/7);
+      ground.dep(clamp(x,1,W-1),amt/18);
     }
     if(plow.carry<=1){ plow.carry=0; plow.state='push'; plow.dir*=-1; }
   }
@@ -562,6 +631,98 @@ function stepPlow(dt){
     const p=puffs[i];
     p.x+=p.vx*dt; p.y+=p.vy*dt; p.r+=11*dt; p.a-=0.62*dt;
     if(p.a<=0) puffs.splice(i,1);
+  }
+}
+
+/* ---- sledding ----
+   The sled just follows the snow height-map: gravity pulls it along the local
+   slope, and when the ground falls away faster than gravity can it goes
+   airborne. So whatever ramp you plow or roll is the ramp it launches off. */
+const SLEDR=9;
+function sledScale(){ return clamp(W/1280,0.7,1.1); }
+
+function launchSled(){
+  if(sleds.length>=3) return;
+  const g=ground, edge=Math.max(2,Math.floor(g.n*0.3));
+  let bi=-1,bh=-1,dir=1;
+  for(let i=1;i<edge;i++)        if(g.h[i]>bh){ bh=g.h[i]; bi=i; dir= 1; }
+  for(let i=g.n-edge;i<g.n-1;i++) if(g.h[i]>bh){ bh=g.h[i]; bi=i; dir=-1; }
+  if(bi<0) return;
+  const x=g.bx(bi), sc=sledScale();
+  sleds.push({x:x,y:g.top(bi)-SLEDR*sc,vx:dir*45,vy:0,air:false,rot:0,still:0,ax:x,at:0});
+  hideHint();
+}
+
+function stepSleds(dt){
+  const g=ground, sc=sledScale(), R=SLEDR*sc;
+  for(let i=sleds.length-1;i>=0;i--){
+    const s=sleds[i];
+    if(s.air){
+      s.vy+=G*dt; s.x+=s.vx*dt; s.y+=s.vy*dt;
+      s.rot+=dt*2.4*(s.vx>=0?1:-1);
+      const ty=g.topAt(clamp(s.x,1,W-1))-R;
+      if(s.y>=ty){
+        s.y=ty; s.air=false; s.still=0;
+        spray(s.x,s.y+R,s.vx>=0?1:-1,7,1);
+        s.vx*=0.82; s.vy=0;
+      }
+    }else{
+      const xa=clamp(s.x-7,1,W-1), xb=clamp(s.x+7,1,W-1);
+      const slope=(g.topAt(xb)-g.topAt(xa))/(xb-xa);   // >0 = downhill to the right
+      s.vx+=G*slope/(1+slope*slope)*dt;
+      s.vx*=Math.pow(0.82,dt);                          // runner friction
+      const nx=s.x+s.vx*dt;
+      const ny=g.topAt(clamp(nx,1,W-1))-R;
+      const need=(ny-s.y)/dt;
+      if(need>s.vy+G*dt+70){                            // ground really drops away: launch
+        s.air=true; s.vy+=G*dt; s.x=nx; s.y+=s.vy*dt;
+      }else{
+        s.x=nx; s.y=ny; s.vy=need; s.rot=Math.atan(slope);
+      }
+      // a shallow runner track, and snow thrown up at speed
+      const sp=Math.abs(s.vx);
+      if(sp>25){
+        const ci=g.idx(clamp(s.x,1,W-1));
+        const cut=Math.min(g.h[ci],9*dt);
+        if(cut>0) g.h[ci]-=cut;
+        if(sp>120&&Math.random()<0.4) spray(s.x,s.y+R,s.vx>=0?1:-1,1,0.7);
+      }
+      if(sp<16){ s.still+=dt; } else s.still=0;
+      // also give up if it is just rocking in place
+      if(Math.abs(s.x-s.ax)<26){ s.at+=dt; } else { s.ax=s.x; s.at=0; }
+    }
+    if(s.x<R){ s.x=R; s.vx=Math.abs(s.vx)*0.35; }
+    if(s.x>W-R){ s.x=W-R; s.vx=-Math.abs(s.vx)*0.35; }
+    if(s.still>2.6||s.at>3.4||s.y>H+160) sleds.splice(i,1);
+  }
+}
+
+function drawSleds(){
+  const sc=sledScale();
+  for(const s of sleds){
+    ctx.save();
+    ctx.translate(s.x,s.y); ctx.rotate(s.rot); ctx.scale((s.vx>=0?1:-1)*sc,sc);
+    // runners
+    ctx.strokeStyle='#8a3b34'; ctx.lineWidth=2.4; ctx.lineCap='round';
+    ctx.beginPath(); ctx.moveTo(-12,8); ctx.lineTo(9,8);
+    ctx.quadraticCurveTo(15,8,13.5,2.5); ctx.stroke();
+    ctx.fillStyle='#b4543f'; ctx.fillRect(-12,4,22,3.4);
+    // rider
+    ctx.fillStyle='#2f6fae';
+    ctx.beginPath(); ctx.ellipse(-1,-2,6.6,7,0,0,TAU); ctx.fill();
+    ctx.strokeStyle='#2f6fae'; ctx.lineWidth=2.4;
+    ctx.beginPath(); ctx.moveTo(3,-1); ctx.lineTo(10,3); ctx.stroke();   // arm to the rope
+    ctx.fillStyle='#f3cda6';
+    ctx.beginPath(); ctx.arc(1,-11,5,0,TAU); ctx.fill();
+    ctx.fillStyle='#c73b45';
+    ctx.beginPath(); ctx.arc(1,-12.5,5.2,Math.PI,0); ctx.fill();
+    ctx.fillRect(-4.2,-13.2,10.6,2.2);
+    ctx.beginPath(); ctx.arc(-4.6,-16,2.5,0,TAU); ctx.fill();
+    ctx.strokeStyle='#c73b45'; ctx.lineWidth=2.5;
+    ctx.beginPath(); ctx.moveTo(-3,-7);
+    ctx.quadraticCurveTo(-11,-8-Math.sin(performance.now()/90)*2,-17,-4);
+    ctx.stroke();
+    ctx.restore();
   }
 }
 
@@ -806,8 +967,9 @@ $('bClear').addEventListener('click',()=>{
   for(const s of surfaces) s.h.fill(s.ground?1:0);
   plow.carry=0; clumps.length=0;
 });
-$('bSnowmen').addEventListener('click',()=>{ stacks.length=0; balls.length=0; sprays.length=0; held=null; });
+$('bSnowmen').addEventListener('click',()=>{ stacks.length=0; balls.length=0; sprays.length=0; sleds.length=0; held=null; });
 
+$('bSled').addEventListener('click',launchSled);
 $('uihead').addEventListener('click',()=>$('ui').classList.toggle('collapsed'));
 if(window.innerWidth<560) $('ui').classList.add('collapsed');
 
@@ -815,6 +977,7 @@ addEventListener('keydown',e=>{
   if(e.target.tagName==='INPUT') return;
   const k=e.key.toLowerCase();
   if(k===' '){ e.preventDefault(); $('bPlow').click(); }
+  else if(k==='s') launchSled();
   else if(k==='c') $('bClear').click();
   else if(k==='x') $('bSnowmen').click();
   else if(k==='h') $('ui').classList.toggle('collapsed');
@@ -839,13 +1002,48 @@ function topPath(s){
   ctx.quadraticCurveTo(px,py,s.x1,s.by(s.n-1)-s.h[s.n-1]);
 }
 
+// How far the snow sheet reaches down the road depends on how deep it is,
+// so a plowed lane shows bare asphalt and a thin dusting only half covers it.
+const ROAD_COVER=13, NEAR_R=6, NEAR_STEP=2.2;
+let pfxBuf=null, nearBuf=null;
+// Averaged over a window, so only a properly cleared lane uncovers asphalt —
+// a single scraped column shouldn't punch a spike through the snow sheet.
+function computeNearEdge(s){
+  const n=s.n;
+  if(!pfxBuf||pfxBuf.length<n+1){ pfxBuf=new Float32Array(n+1); nearBuf=new Float32Array(n); }
+  pfxBuf[0]=0;
+  for(let i=0;i<n;i++) pfxBuf[i+1]=pfxBuf[i]+s.h[i];
+  const span=H+58-groundY;   // buried baseline sits off-screen,
+  for(let i=0;i<n;i++){      // so only real clearing ever shows asphalt
+    const a=i<NEAR_R?0:i-NEAR_R, b=i+NEAR_R>n-1?n-1:i+NEAR_R;
+    const avg=(pfxBuf[b+1]-pfxBuf[a])/(b-a+1);
+    nearBuf[i]=groundY+span*Math.min(1,avg/ROAD_COVER);
+  }
+  // Cap how fast the edge may climb. A narrow scrape then reads as a shallow
+  // dimple, while a street cleared end to end opens all the way to the asphalt.
+  for(let i=1;i<n;i++)    if(nearBuf[i]<nearBuf[i-1]-NEAR_STEP) nearBuf[i]=nearBuf[i-1]-NEAR_STEP;
+  for(let i=n-2;i>=0;i--) if(nearBuf[i]<nearBuf[i+1]-NEAR_STEP) nearBuf[i]=nearBuf[i+1]-NEAR_STEP;
+}
+function groundNearEdge(s,fresh){
+  const n=s.n;
+  if(fresh) ctx.moveTo(s.x1,nearBuf[n-1]); else ctx.lineTo(s.x1,nearBuf[n-1]);
+  let px=s.bx(n-1), py=nearBuf[n-1];
+  for(let i=n-2;i>=0;i--){
+    const x=s.bx(i), y=nearBuf[i];
+    ctx.quadraticCurveTo(px,py,(px+x)/2,(py+y)/2);
+    px=x; py=y;
+  }
+  ctx.quadraticCurveTo(px,py,s.x0,nearBuf[0]);
+}
+
 function drawSurfSnow(s){
   let mx=0; for(let i=0;i<s.n;i++) if(s.h[i]>mx) mx=s.h[i];
   if(mx<0.35) return;
   const baseB=s.ground?H+2:Math.max(s.ya,s.yb)+2;
+  if(s.ground) computeNearEdge(s);
   ctx.beginPath();
   topPath(s);
-  if(s.ground){ ctx.lineTo(s.x1,baseB); ctx.lineTo(s.x0,baseB); }
+  if(s.ground) groundNearEdge(s);
   else { ctx.lineTo(s.x1,s.yb+1.5); ctx.lineTo(s.x0,s.ya+1.5); }  // hug the slope
   ctx.closePath();
   const top=Math.min(s.ya,s.yb)-mx;
@@ -854,6 +1052,10 @@ function drawSurfSnow(s){
   ctx.fillStyle=g; ctx.fill();
   ctx.beginPath(); topPath(s);
   ctx.strokeStyle='rgba(255,255,255,.95)'; ctx.lineWidth=2; ctx.stroke();
+  if(s.ground){                       // the bank casts a little shade on the road
+    ctx.beginPath(); groundNearEdge(s,true);
+    ctx.strokeStyle='rgba(28,36,56,.38)'; ctx.lineWidth=3; ctx.stroke();
+  }
 }
 
 function snowballGrad(x,y,r){
@@ -1380,6 +1582,7 @@ function draw(){
   }
   for(const st of stacks) if(st.surf===ground) drawStack(st);
   drawPlow();
+  drawSleds();
   for(const b of balls){
     if(!b.held){
       ctx.save(); ctx.globalAlpha=.16; ctx.fillStyle='#2b3f63';
@@ -1411,7 +1614,8 @@ function stats(dt){
   $('nDepth').textContent=(s/ground.n/4).toFixed(1);
   let men=0; for(const st of stacks) if(st.parts.length>=2) men++;
   $('nMen').textContent=men;
-  $('nPush').textContent=(pushedTotal/9000).toFixed(1);
+  let clear=0; for(let i=0;i<ground.n;i++) if(ground.h[i]<3.5) clear++;
+  $('nPush').textContent=Math.round(clear/ground.n*100);
 }
 
 /* ══════════════ loop ══════════════ */
@@ -1424,8 +1628,10 @@ function frame(now){
   stepFlakes(dt,t);
   stepClumps(dt);
   for(const s of surfaces) relax(s,dt);
+  stepDrift(dt);
   stepPlow(dt);
   stepBalls(dt);
+  stepSleds(dt);
   stepSprays(dt);
   stepSmoke(dt);
   stepSanta(dt);
@@ -1455,7 +1661,7 @@ let rz=null;
 addEventListener('resize',()=>{ clearTimeout(rz); rz=setTimeout(resize,160); });
 addEventListener('orientationchange',()=>{ clearTimeout(rz); rz=setTimeout(resize,320); });
 
-window.__snow={balls:balls,stacks:stacks,plow:plow,santa:santa,surfaces:function(){return surfaces},dims:function(){return{W:W,H:H,groundY:groundY,mobile:isMobile}}};
+window.__snow={balls:balls,stacks:stacks,plow:plow,santa:santa,sleds:sleds,surfaces:function(){return surfaces},dims:function(){return{W:W,H:H,groundY:groundY,mobile:isMobile}}};
 
 resize();
 requestAnimationFrame(frame);
