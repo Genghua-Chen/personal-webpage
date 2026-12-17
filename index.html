@@ -209,12 +209,81 @@
       color: var(--faint);
     }
 
-    /* entrance */
-    .intro, .list { animation: rise .6s cubic-bezier(.2,.7,.3,1) both; }
-    .list { animation-delay: .08s; }
-    @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+    .flight {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: #132636 url("flight/poster.jpg?v=3") center / cover;
+      cursor: pointer;
+      overflow: hidden;
+    }
+    .flight-presets, .flight-tools {
+      position: fixed;
+      inset: auto 50% 24px auto;
+      transform: translateX(50%);
+      z-index: 105;
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      background: #101a25d9;
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 30px;
+      font: 13px ui-monospace, monospace;
+      white-space: nowrap;
+    }
+    .flight-tools input {width: min(36vw, 430px); accent-color: #ffcc91;}
+    .flight-tools output {min-width: 6ch;}
+    .flight-presets {inset: 16px auto auto 16px; transform: none; padding: 6px; gap: 6px;}
+    .flight.studio {cursor: grab;}
+    .flight.studio > button {top: 18px; bottom: auto;}
+    .flight canvas, .flight video {
+      width: max(100vw, 177.7778vh);
+      width: max(100vw, 177.7778dvh);
+      height: 100%;
+      display: block;
+      object-fit: cover;
+      will-change: transform;
+    }
+    .flight button, .flight-tools button, .flight-presets button {
+      position: absolute;
+      right: max(20px, env(safe-area-inset-right));
+      bottom: max(20px, env(safe-area-inset-bottom));
+      font: 11px ui-monospace, monospace;
+      letter-spacing: .16em;
+      padding: 9px 14px;
+      border: 1px solid #ffffff60;
+      color: white;
+      background: #10203166;
+      border-radius: 20px;
+      cursor: pointer;
+    }
+    .flight canvas + video {display: none;}
+    .flight-tools button, .flight-presets button {position: static; padding: 6px 10px; letter-spacing: 0;}
+    .monitor {
+      position: fixed;
+      width: 1px;
+      height: 1px;
+      left: calc(50% - .5px);
+      top: calc(50% - .5px);
+      z-index: 101;
+      background: var(--bg);
+      pointer-events: none;
+    }
+    .in-screen {
+      position: fixed;
+      inset: 0;
+      z-index: 101;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      pointer-events: none;
+      background: var(--bg);
+      transform-origin: center;
+    }
     @media (prefers-reduced-motion: reduce) {
-      .intro, .list, .kicker .dot { animation: none; }
+      .kicker .dot { animation: none; }
+      .flight { display: none; }
     }
 
     /* ── Responsive ── */
@@ -241,6 +310,12 @@
   <script>(function(){var p=location.pathname,c=p.replace(/\/index\.html$/,"/").replace(/\.html$/,"");if(c!==p)history.replaceState(null,"",c+location.search+location.hash)})()</script>
 </head>
 <body>
+
+  <div class="flight" hidden>
+    <video muted playsinline disablepictureinpicture aria-hidden="true"></video>
+    <button type="button" aria-label="Skip intro">SKIP ↗</button>
+  </div>
+  <script src="opening.js?v=3"></script>
 
   <main class="wrap">
 
